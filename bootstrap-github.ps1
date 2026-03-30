@@ -4,6 +4,7 @@ function Write-Info($msg)  { Write-Host "[INFO]  $msg" -ForegroundColor Cyan }
 function Write-Ok($msg)    { Write-Host "[OK]    $msg" -ForegroundColor Green }
 function Write-Warn($msg)  { Write-Host "[WARN]  $msg" -ForegroundColor Yellow }
 function Write-Fail($msg)  { Write-Host "[ERROR] $msg" -ForegroundColor Red }
+function Write-Step($msg)  { Write-Host "[STEP]  $msg" -ForegroundColor Magenta }
 
 function Test-CommandExists {
     param([string]$CommandName)
@@ -16,12 +17,24 @@ function Invoke-Git {
         [string[]]$Args
     )
 
-    Write-Info ("git " + ($Args -join " "))
+    $cmdText = "git " + ($Args -join " ")
+    Write-Info $cmdText
+
     $output = & git @Args 2>&1
-    if ($LASTEXITCODE -ne 0) {
+    $exit = $LASTEXITCODE
+
+    if ($output) {
+        ($output | Out-String).TrimEnd() | ForEach-Object {
+            if ($_ -ne "") {
+                Write-Host "        $_" -ForegroundColor DarkGray
+            }
+        }
+    }
+
+    if ($exit -ne 0) {
         $text = ($output | Out-String).Trim()
         if ([string]::IsNullOrWhiteSpace($text)) {
-            $text = "Git command failed: git $($Args -join ' ')"
+            $text = "Git command failed: $cmdText"
         }
         throw $text
     }
@@ -39,7 +52,6 @@ function Get-GitOutputSafe {
     if ($LASTEXITCODE -ne 0) {
         return $null
     }
-
     return ($output | Out-String).Trim()
 }
 
@@ -93,16 +105,28 @@ function Ensure-RepoInitialized {
         [string]$ProjectPath
     )
 
+    Write-Step "Checking whether .git exists"
+    $gitFolder = Join-Path $ProjectPath ".git"
+    Write-Info "Expected .git path: $gitFolder"
+
     if (Test-IsGitRepo -ProjectPath $ProjectPath) {
         Write-Warn "Git repository already exists in this folder."
         return
     }
 
+    Write-Step "Initializing repository"
     Invoke-Git -Args @("init", "-b", "main") | Out-Null
+
+    if (-not (Test-IsGitRepo -ProjectPath $ProjectPath)) {
+        throw "git init reported success, but .git folder was not created."
+    }
+
     Write-Ok "Initialized new git repository with branch main"
 }
 
 function Ensure-MainBranch {
+    Write-Step "Checking current branch"
+
     $branch = Get-CurrentBranchSafe
 
     if ([string]::IsNullOrWhiteSpace($branch)) {
@@ -116,6 +140,7 @@ function Ensure-MainBranch {
     }
 
     if ($branch -ne "main") {
+        Write-Step "Renaming branch to main"
         Invoke-Git -Args @("branch", "-M", "main") | Out-Null
         Write-Ok "Renamed branch to main"
     }
@@ -129,6 +154,8 @@ function Ensure-Origin {
         [Parameter(Mandatory = $true)]
         [string]$RepoUrl
     )
+
+    Write-Step "Checking remote origin"
 
     $remotes = Get-GitOutputSafe -Args @("remote")
     $remoteList = @()
@@ -159,6 +186,7 @@ function Ensure-Origin {
         throw "Aborted because remote origin points to a different repository."
     }
 
+    Write-Step "Adding remote origin"
     Invoke-Git -Args @("remote", "add", "origin", $RepoUrl) | Out-Null
     Write-Ok "Added remote origin: $RepoUrl"
 }
@@ -169,6 +197,7 @@ function Ensure-Commit {
         [string]$CommitMessage
     )
 
+    Write-Step "Staging files"
     Invoke-Git -Args @("add", ".") | Out-Null
 
     $status = Get-GitOutputSafe -Args @("status", "--porcelain")
@@ -187,6 +216,7 @@ function Ensure-Commit {
         Write-Warn "No commit exists yet. Creating initial commit now."
     }
 
+    Write-Step "Creating commit"
     Invoke-Git -Args @("commit", "-m", $CommitMessage) | Out-Null
 
     if (-not $hasCommit) {
@@ -198,6 +228,8 @@ function Ensure-Commit {
 }
 
 function Ensure-UpstreamPush {
+    Write-Step "Pushing branch to GitHub"
+
     if (-not (Test-HasCommit)) {
         throw "Cannot push because the repository still has no commit."
     }
@@ -224,6 +256,9 @@ try {
     Write-Host "=== GitHub Bootstrap for Current Project ===" -ForegroundColor White
     Write-Host "Project folder: $projectPath" -ForegroundColor Gray
     Write-Host ""
+
+    Write-Step "Verifying working folder"
+    Write-Info "Current location after Set-Location: $((Get-Location).Path)"
 
     $repoName = Read-Host "GitHub repository name"
     if ([string]::IsNullOrWhiteSpace($repoName)) {
